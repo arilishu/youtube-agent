@@ -1,0 +1,360 @@
+// Prisma schema for YouTube Agent — multi-tenant YouTube growth intelligence platform.
+// Learn more about Prisma schema: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client"
+  output   = "../lib/generated/prisma"
+}
+
+// NOTE: Prisma 7 no longer reads the connection string from `url` here.
+// The Prisma CLI (migrate/db push) reads it from `prisma.config.ts`, and the
+// runtime PrismaClient receives it via a driver adapter — see lib/prisma.ts.
+datasource db {
+  provider = "postgresql"
+}
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+enum TenantRole {
+  OWNER
+  ADMIN
+  MEMBER
+}
+
+enum CompetitorSource {
+  SEED
+  AUTO_DISCOVERED
+}
+
+enum BriefOpportunity {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+enum BriefStatus {
+  PENDING
+  IN_PRODUCTION
+  PUBLISHED
+  ARCHIVED
+}
+
+enum IdeaTag {
+  TRENDING
+  HIGH_SEARCH
+  GAP_OPPORTUNITY
+  COMMENT_REQUEST
+}
+
+enum CommentCategory {
+  QUESTION
+  OBJECTION
+  REQUEST
+  TESTIMONIAL
+  GENERAL
+}
+
+enum AlertType {
+  COMPETITOR_KEYWORD_VIDEO
+  CTR_DROP
+  TRENDING_UNCOVERED
+  COMMENT_GAP_REQUEST
+}
+
+enum ThumbnailTestStatus {
+  BRIEF_SENT
+  STAGED
+  AWAITING_APPROVAL
+  RUNNING
+  COMPLETE
+}
+
+enum BriefImplemented {
+  YES
+  NO
+  MODIFIED
+}
+
+// ---------------------------------------------------------------------------
+// Core tenancy
+// ---------------------------------------------------------------------------
+
+model Tenant {
+  id        String   @id @default(cuid())
+  name      String
+  slug      String   @unique
+  industry  String
+  niche     String
+  createdAt DateTime @default(now())
+
+  members           TenantMember[]
+  config            TenantConfig?
+  competitors       Competitor[]
+  contentBriefs     ContentBrief[]
+  ideaFeedItems     IdeaFeedItem[]
+  commentInsights   CommentInsight[]
+  weeklyReports     WeeklyReport[]
+  alerts            Alert[]
+  retentionAnalyses RetentionAnalysis[]
+  thumbnailTests    ThumbnailTest[]
+
+  @@map("tenants")
+}
+
+model TenantMember {
+  id          String     @id @default(cuid())
+  clerkUserId String
+  tenantId    String
+  role        TenantRole @default(MEMBER)
+  createdAt   DateTime   @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([clerkUserId, tenantId])
+  @@index([tenantId])
+  @@index([clerkUserId])
+  @@map("tenant_members")
+}
+
+model TenantConfig {
+  id               String   @id @default(cuid())
+  tenantId         String   @unique
+  targetKeywords   String[]
+  subreddits       String[]
+  facebookGroups   String[]
+  slackWebhookUrl  String?
+  notionToken      String?
+  notionDatabaseId String?
+  timezone         String   @default("America/New_York")
+  weeklyReportDay  String   @default("MONDAY")
+  updatedAt        DateTime @updatedAt
+
+  // The tenant's own YouTube channel, connected via a member's Google OAuth
+  // token (see lib/google-oauth.ts). All four fields are set together by the
+  // "Connect my channel" settings action and nulled together on disconnect —
+  // `youtubeConnectedByClerkUserId` is whose Clerk OAuth token the retention
+  // pipeline (app/api/agent/pipeline/retention) re-fetches on each run.
+  youtubeChannelId              String?
+  youtubeChannelTitle           String?
+  youtubeConnectedByClerkUserId String?
+  youtubeConnectedAt            DateTime?
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@map("tenant_configs")
+}
+
+// ---------------------------------------------------------------------------
+// Competitors
+// ---------------------------------------------------------------------------
+
+model Competitor {
+  id               String           @id @default(cuid())
+  tenantId         String
+  youtubeChannelId String
+  channelName      String
+  channelHandle    String?
+  source           CompetitorSource @default(SEED)
+  isActive         Boolean          @default(true)
+  createdAt        DateTime         @default(now())
+
+  tenant    Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  snapshots CompetitorSnapshot[]
+
+  @@unique([tenantId, youtubeChannelId])
+  @@index([tenantId])
+  @@map("competitors")
+}
+
+model CompetitorSnapshot {
+  id                      String   @id @default(cuid())
+  competitorId            String
+  weekStart               DateTime
+  subscriberCount         Int
+  subscriberDelta         Int
+  videosPublishedThisWeek Int
+  avgViews30d             Int
+  topVideoId              String?
+  topVideoTitle           String?
+  topVideoViews           Int?
+  topicsCovered           String[]
+  createdAt               DateTime @default(now())
+
+  competitor Competitor @relation(fields: [competitorId], references: [id], onDelete: Cascade)
+
+  @@unique([competitorId, weekStart])
+  @@index([competitorId])
+  @@index([weekStart])
+  @@map("competitor_snapshots")
+}
+
+// ---------------------------------------------------------------------------
+// Content intelligence
+// ---------------------------------------------------------------------------
+
+model ContentBrief {
+  id                 String           @id @default(cuid())
+  tenantId           String
+  weekStart          DateTime
+  titleOptions       Json
+  targetKeyword      String
+  secondaryKeywords  String[]
+  searchVolumeSignal Json?
+  hookConcept        String
+  chapterStructure   Json
+  thumbnailBrief     Json
+  comparableVideos   Json
+  whyNow             String
+  opportunity        BriefOpportunity @default(MEDIUM)
+  status             BriefStatus      @default(PENDING)
+  createdAt          DateTime         @default(now())
+
+  tenant   Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  feedback BriefFeedback?
+
+  @@index([tenantId])
+  @@index([weekStart])
+  @@map("content_briefs")
+}
+
+model IdeaFeedItem {
+  id        String   @id @default(cuid())
+  tenantId  String
+  weekStart DateTime
+  text      String
+  tag       IdeaTag
+  createdAt DateTime @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@index([weekStart])
+  @@map("idea_feed_items")
+}
+
+model CommentInsight {
+  id             String          @id @default(cuid())
+  tenantId       String
+  weekStart      DateTime
+  category       CommentCategory
+  commentText    String
+  videoTitle     String
+  videoUrl       String
+  channelName    String
+  frequencyCount Int             @default(1)
+  createdAt      DateTime        @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@index([weekStart])
+  @@map("comment_insights")
+}
+
+// ---------------------------------------------------------------------------
+// Reporting & alerts
+// ---------------------------------------------------------------------------
+
+model WeeklyReport {
+  id          String    @id @default(cuid())
+  tenantId    String
+  weekStart   DateTime
+  payload     Json
+  deliveredAt DateTime?
+  createdAt   DateTime  @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, weekStart])
+  @@index([tenantId])
+  @@map("weekly_reports")
+}
+
+model Alert {
+  id           String    @id @default(cuid())
+  tenantId     String
+  type         AlertType
+  payload      Json
+  firedAt      DateTime  @default(now())
+  acknowledged Boolean   @default(false)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@map("alerts")
+}
+
+// ---------------------------------------------------------------------------
+// Retention & thumbnail experiments
+// ---------------------------------------------------------------------------
+
+// One row per analyzed video per tenant, produced by
+// app/api/agent/pipeline/retention. `retentionCurve` holds the raw
+// YouTube Analytics points (array of
+// `{ elapsedVideoTimeRatio, audienceWatchRatio, relativeRetentionPerformance }`);
+// `dropOffPoint`, `deadZones`, and `rewatchSpikes` hold the derived
+// per-video signals computed from that curve (see
+// lib/retention-analysis.ts), and `aiSuggestion` holds the single
+// per-video suggestion string parsed out of the one batched AI call.
+model RetentionAnalysis {
+  id                String    @id @default(cuid())
+  tenantId          String
+  youtubeVideoId    String
+  videoTitle        String
+  retentionCurve    Json
+  avgViewDuration   Int?
+  avgViewPercentage Float?
+  ctr               Float?
+  dropOffPoint      Json?
+  deadZones         Json?
+  rewatchSpikes     Json?
+  aiSuggestion      String?
+  analyzedAt        DateTime  @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, youtubeVideoId])
+  @@index([tenantId])
+  @@map("retention_analyses")
+}
+
+model ThumbnailTest {
+  id             String              @id @default(cuid())
+  tenantId       String
+  youtubeVideoId String
+  videoTitle     String
+  // Array of `{ label, description, startedAt?, ctrSnapshot?, endCtrSnapshot?,
+  // ctrDeltaPct? }` — one entry per thumbnail variant in the test (e.g.
+  // "A"/"B"). `startedAt`/`ctrSnapshot` are filled in per variant on
+  // STAGED -> RUNNING; `endCtrSnapshot`/`ctrDeltaPct` on RUNNING -> COMPLETE.
+  // See lib/thumbnail-tests.ts for the parsed TS shape.
+  variants       Json
+  status         ThumbnailTestStatus @default(BRIEF_SENT)
+  winner         String?
+  ctrDelta       Float?
+  startedAt      DateTime?
+  completedAt    DateTime?
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@map("thumbnail_tests")
+}
+
+model BriefFeedback {
+  id            String            @id @default(cuid())
+  briefId       String            @unique
+  implemented   BriefImplemented?
+  ctr           Float?
+  views7d       Int?
+  views30d      Int?
+  retentionRate Float?
+  notes         String?
+  createdAt     DateTime          @default(now())
+
+  brief ContentBrief @relation(fields: [briefId], references: [id], onDelete: Cascade)
+
+  @@map("brief_feedback")
+}

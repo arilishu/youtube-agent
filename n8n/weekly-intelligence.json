@@ -1,0 +1,375 @@
+{
+  "id": "ytagWeeklyIntel01",
+  "name": "youtube-agent — Weekly Intelligence",
+  "active": true,
+  "nodes": [
+    {
+      "id": "schedule",
+      "name": "Every Monday 8AM ET",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "weeksInterval": 1,
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 8,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "fetch_tenants",
+      "name": "Fetch tenants",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://youtube-agent.ia2.agency/api/agent/tenants",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Agent-Key",
+              "value": "<AGENT_API_KEY>"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "prepare_items",
+      "name": "Split tenants + weekStart",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Flatten the tenants array into items and pin ONE weekStart for the whole run\nconst now = new Date();\nconst day = now.getUTCDay();\nconst diff = (day === 0 ? 6 : day - 1);\nconst monday = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - diff));\nconst weekStart = monday.toISOString().slice(0, 10);\n\nconst first = $input.first().json;\nconst tenants = Array.isArray(first) ? first : (first.tenants ?? [first]);\nreturn tenants.map(t => ({ json: { tenantId: t.id ?? t.tenantId, tenantName: t.name ?? '', weekStart } }));"
+      }
+    },
+    {
+      "id": "loop",
+      "name": "Per tenant",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "options": {}
+      }
+    },
+    {
+      "id": "competitors",
+      "name": "1. Competitor tracking",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        100
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://youtube-agent.ia2.agency/api/agent/pipeline/competitors",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Agent-Key",
+              "value": "<AGENT_API_KEY>"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ tenantId: $('Per tenant').item.json.tenantId, weekStart: $('Per tenant').item.json.weekStart }) }}",
+        "options": {
+          "timeout": 240000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 10000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "comments",
+      "name": "2. Comment mining",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        100
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://youtube-agent.ia2.agency/api/agent/pipeline/comments",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Agent-Key",
+              "value": "<AGENT_API_KEY>"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ tenantId: $('Per tenant').item.json.tenantId, weekStart: $('Per tenant').item.json.weekStart }) }}",
+        "options": {
+          "timeout": 240000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 10000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "briefs",
+      "name": "3. Content briefs",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        100
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://youtube-agent.ia2.agency/api/agent/pipeline/briefs",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Agent-Key",
+              "value": "<AGENT_API_KEY>"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ tenantId: $('Per tenant').item.json.tenantId, weekStart: $('Per tenant').item.json.weekStart }) }}",
+        "options": {
+          "timeout": 240000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 10000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "report",
+      "name": "5. Weekly report + Slack",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1760,
+        100
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://youtube-agent.ia2.agency/api/agent/pipeline/report",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Agent-Key",
+              "value": "<AGENT_API_KEY>"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ tenantId: $('Per tenant').item.json.tenantId, weekStart: $('Per tenant').item.json.weekStart }) }}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 10000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "done",
+      "name": "Done",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        880,
+        -120
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "retention",
+      "name": "4. Retention analytics",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        100
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://youtube-agent.ia2.agency/api/agent/pipeline/retention",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Agent-Key",
+              "value": "<AGENT_API_KEY>"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ tenantId: $('Per tenant').item.json.tenantId, weekStart: $('Per tenant').item.json.weekStart }) }}",
+        "options": {
+          "timeout": 240000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 10000,
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "Every Monday 8AM ET": {
+      "main": [
+        [
+          {
+            "node": "Fetch tenants",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch tenants": {
+      "main": [
+        [
+          {
+            "node": "Split tenants + weekStart",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split tenants + weekStart": {
+      "main": [
+        [
+          {
+            "node": "Per tenant",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Per tenant": {
+      "main": [
+        [
+          {
+            "node": "Done",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "1. Competitor tracking",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "1. Competitor tracking": {
+      "main": [
+        [
+          {
+            "node": "2. Comment mining",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "2. Comment mining": {
+      "main": [
+        [
+          {
+            "node": "3. Content briefs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "3. Content briefs": {
+      "main": [
+        [
+          {
+            "node": "4. Retention analytics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "4. Retention analytics": {
+      "main": [
+        [
+          {
+            "node": "5. Weekly report + Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "5. Weekly report + Slack": {
+      "main": [
+        [
+          {
+            "node": "Per tenant",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "America/New_York",
+    "executionOrder": "v1"
+  }
+}
